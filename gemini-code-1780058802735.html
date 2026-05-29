@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Absolute Cinema - Volume Shader Fractal</title>
+    <style>
+        /* CSS Style - Ekran to'liq qora va elementlarsiz bo'ladi */
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #000;
+            font-family: sans-serif;
+        }
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            cursor: grab;
+        }
+        canvas:active {
+            cursor: grabbing;
+        }
+        #info {
+            position: absolute;
+            top: 15px;
+            left: 15px;
+            color: rgba(255, 255, 255, 0.7);
+            font-size: 14px;
+            pointer-events: none;
+            background: rgba(0,0,0,0.5);
+            padding: 8px 12px;
+            border-radius: 5px;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="info">Sichqoncha bilan aylantiring | G'ildirakcha bilan yaqinlashtiring</div>
+    <canvas id="glcanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('glcanvas');
+        const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+
+        if (!gl) {
+            alert('Sizning brauzeringiz WebGL-ni qo\'llab-quvvatlamaydi!');
+        }
+
+        // --- SHADER KODLARI (GLSL) ---
+        
+        // 1. Vertex Shader (Grafikani ekranga to'g'rilash)
+        // TO'G'RILANDI: GLSL kodi JavaScript tushunishi uchun backtick (`) ichiga olindi
+        const vsSource = `#version 300 es
+            in vec2 position;
+            void main() {
+                gl_Position = vec4(position, 0.0, 1.0);
+            }
+        `;
+
+        // 2. Fragment Shader (Asosiy mo''jiza: Raymarching va Mandelbulb Fraktali)
+        const fsSource = `#version 300 es
+            precision highp float;
+            out vec4 fragColor;
+            
+            uniform vec2 u_resolution;
+            uniform vec2 u_mouse;
+            uniform float u_zoom;
+            uniform float u_time;
+
+            // Fraktal aylanish matritsasi
+            vec3 rotateY(vec3 p, float a) {
+                float c = cos(a), s = sin(a);
+                return vec3(c*p.x - s*p.z, p.y, s*p.x + c*p.z);
+            }
+            vec3 rotateX(vec3 p, float a) {
+                float c = cos(a), s = sin(a);
+                return vec3(p.x, c*p.y - s*p.z, s*p.y + c*p.z);
+            }
+
+            // Dasturchilar uchun matematik Mandelbulb algoritmi (Siz ko'rgan dumloq narsa)
+            float DE(vec3 p, out vec4 oColor) {
+                vec3 w = p;
+                float dr = 1.0;
+                float r = 0.0;
+                float Power = 8.0 + sin(u_time * 0.1) * 2.0; // Vaqt o'tishi bilan qimirlashi
+                oColor = vec4(w, 1.0);
+                
+                for (int i = 0; i < 5; i++) {
+                    r = length(w);
+                    if (r > 2.0) break;
+                    
+                    // Qutb koordinatalariga o'tish
+                    float theta = acos(w.y / r);
+                    float phi = atan(w.x, w.z);
+                    dr = pow(r, Power - 1.0) * Power * dr + 1.0;
+                    
+                    // Masshtab va burchakni kattalashtirish
+                    float zr = pow(r, Power);
+                    theta = theta * Power;
+                    phi = phi * Power;
+                    
+                    // Qayta 3D fazoga qaytarish
+                    w = zr * vec3(sin(theta)*sin(phi), cos(theta), sin(theta)*cos(phi));
+                    w += p;
+                    
+                    if (i < 3) {
+                        oColor.xyz = abs(w);
+                    }
+                }
+                return 0.5 * log(r) * r / dr;
+            }
+        `; // TO'G'RILANDI: Ochiq qolgan backtick va nuqtali vergul yopildi
+    </script>
+</body>
+</html>

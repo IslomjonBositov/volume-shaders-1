@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Fractal Raymarching | Pro Studio</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: 'Segoe UI', sans-serif;
+        }
+
+        body {
+            background-color: #000;
+            color: #fff;
+            overflow: hidden; /* Skrollni yo'qotish */
+        }
+
+        #shaderCanvas {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: -1;
+        }
+
+        /* Shishasimon UI (Glassmorphism) */
+        .content {
+            position: absolute;
+            top: 50%;
+            left: 50px;
+            transform: translateY(-50%);
+            background: rgba(15, 15, 15, 0.6);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            padding: 40px;
+            border-radius: 20px;
+            max-width: 500px;
+            box-shadow: 0 20px 40px rgba(0,0,0,0.5);
+        }
+
+        .content h1 {
+            font-size: 3rem;
+            margin-bottom: 15px;
+            background: linear-gradient(90deg, #ff8a00, #e52e71);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .content p {
+            color: #ccc;
+            line-height: 1.6;
+            margin-bottom: 30px;
+            font-size: 1.1rem;
+        }
+
+        .stats {
+            display: flex;
+            gap: 20px;
+            margin-bottom: 30px;
+        }
+
+        .stat-box {
+            background: rgba(0,0,0,0.5);
+            padding: 10px 15px;
+            border-radius: 8px;
+            font-family: monospace;
+            color: #00ff88;
+        }
+
+        .btn {
+            padding: 15px 30px;
+            background: #fff;
+            color: #000;
+            border: none;
+            border-radius: 30px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.3s;
+        }
+
+        .btn:hover {
+            transform: scale(1.05);
+            box-shadow: 0 0 20px rgba(255,255,255,0.4);
+        }
+    </style>
+</head>
+<body>
+
+    <canvas id="shaderCanvas"></canvas>
+
+    <div class="content">
+        <h1>Raymarched Fractal</h1>
+        <p>Siz ko'rib turgan bu murakkab 3D shakl hech qanday poligonlarsiz, faqatgina sof matematika (SDF) va nurlarni qadamlab hisoblash (Raymarching) orqali GPU da real vaqtda chizilmoqda.</p>
+        
+        <div class="stats">
+            <div class="stat-box" id="fpsCounter">FPS: 60</div>
+            <div class="stat-box">GPU: Active</div>
+        </div>
+
+        <button class="btn">Tizimni o'rganish</button>
+    </div>
+
+    <script>
+        const canvas = document.getElementById("shaderCanvas");
+        const gl = canvas.getContext("webgl");
+
+        if (!gl) {
+            alert("WebGL qo'llab-quvvatlanmaydi!");
+        }
+
+        // Rezolyutsiyani pasaytirish orqali ishlash tezligini (FPS) oshiramiz
+        // Agar kompyuter qiynalsa, dpr qiymatini 0.5 qilib qo'yish mumkin
+        const dpr = Math.min(window.devicePixelRatio, 1.5); 
+
+        function resize() {
+            canvas.width = window.innerWidth * dpr;
+            canvas.height = window.innerHeight * dpr;
+            gl.viewport(0, 0, canvas.width, canvas.height);
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        const vsSource = `
+            attribute vec2 position;
+            void main() {
+                gl_Position = vec4(position, 0.0, 1.0);
+            }
+        `;
+
+        // RAYMARCHING FRAGMENT SHADER
+        const fsSource = `
+            precision highp float;
+            uniform vec2 u_resolution;
+            uniform float u_time;
+
+            // Mandelbulb uchun masofani hisoblash funksiyasi (SDF)
+            float map(vec3 p) {
+                vec3 z = p;
+                float dr = 1.0;
+                float r = 0.0;
+                float power = 8.0 + sin(u_time * 0.5) * 2.0; // Shaklni pulsatsiyalash
+                
+                for (int i = 0; i < 4; i++) { // Qotmasligi uchun iteratsiya 4 qilingan
+                    r = length(z);
+                    if (r > 2.0) break;
+                    
+                    float theta = acos(z.z / r);
+                    float phi = atan(z.y, z.x);
+                    dr = pow(r, power - 1.0) * power * dr + 1.0;
+                    
+                    float zr = pow(r, power);
+                    theta = theta * power;
+                    phi = phi * power;
+                    
+                    z = zr * vec3(sin(theta)*cos(phi), sin(phi)*sin(theta), cos(theta));
+                    z += p;
+                }
+                return 0.5 * log(r) * r / dr;
+            }
+
+            // Normal vektorlarni hisoblash (bu orqali ranglarni beramiz)
+            vec3 calcNormal(vec3 p) {
+                vec2 e = vec2(0.002, 0.0);
+                return normalize(vec3(
+                    map(p + e.xyy) - map(p - e.xyy),
+                    map(p + e.yxy) - map(p - e.yxy),
+                    map(p + e.yyx) - map(p - e.yyx)
+                ));
+            }
+
+            void main() {
+                vec2 uv = (gl_FragCoord.xy - 0.5 * u_resolution.xy) / u_resolution.y;
+                
+                // Kamera pozitsiyasi va aylanishi
+                float time = u_time * 0.2;
+                vec3 ro = vec3(2.5 * sin(time), 0.0, 2.5 * cos(time)); 
+                vec3 ta = vec3(0.0, 0.0, 0.0); // Obyekt markaziga qarash
+                
+                // Kamera matritsasi
+                vec3 ww = normalize(ta - ro);
+                vec3 uu = normalize(cross(ww, vec3(0.0, 1.0, 0.0)));
+                vec3 vv = normalize(cross(uu, ww));
+                vec3 rd = normalize(uv.x * uu + uv.y * vv + 1.5 * ww);
+
+                // Raymarching sikli
+                float d = 0.0;
+                float maxD = 6.0;
+                vec3 p;
+                float steps = 0.0;
+                
+                for (int i = 0; i < 64; i++) { // Maksimal 64 qadam (GPU tejamkorligi uchun)
+                    p = ro + rd * d;
+                    float ds = map(p);
+                    if (ds < 0.002 || d > maxD) break;
+                    d += ds;
+                    steps += 1.0;
+                }
+
+                // Orqa fon rangi (to'q ko'k/qora)
+                vec3 color = vec3(0.02, 0.02, 0.05);
+
+                // Agar obyektga urilsa rang berish
+                if (d < maxD) {
+                    vec3 n = calcNormal(p);
+                    
+                    // Rasmingizdagi kabi kamalakrang effekt (Iridescence)
+                    // Normalni RGB ga aylantiramiz va biroz qizg'ish/ko'k rang qoshamiz
+                    color = n * 0.5 + 0.5;
+                    color.r *= sin(steps * 0.1 + u_time) * 0.5 + 0.8;
+                    color.b *= cos(steps * 0.1) * 0.5 + 0.8;
+                    
+                    // Soya va chuqurlik effekti (Ambient Occlusion)
+                    float ao = 1.0 - (steps / 64.0);
+                    color *= ao;
+                }
+
+                gl_FragColor = vec4(color, 1.0);
+            }
+        `;
+
+        // Shaderlarni kompilyatsiya qilish
+        function compileShader(type, source) {
+            const shader = gl.createShader(type);
+            gl.shaderSource(shader, source);
+            gl.compileShader(shader);
+            if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+                console.error(gl.getShaderInfoLog(shader));
+                gl.deleteShader(shader);
+                return null;
+            }
+            return shader;
+        }
+
+        const program = gl.createProgram();
+        gl.attachShader(program, compileShader(gl.VERTEX_SHADER, vsSource));
+        gl.attachShader(program, compileShader(gl.FRAGMENT_SHADER, fsSource));
+        gl.linkProgram(program);
+        gl.useProgram(program);
+
+        const vertices = new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]);
+        const buffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+        gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+
+        const positionLocation = gl.getAttribLocation(program, "position");
+        gl.enableVertexAttribArray(positionLocation);
+        gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, 0, 0);
+
+        const resolutionLocation = gl.getUniformLocation(program, "u_resolution");
+        const timeLocation = gl.getUniformLocation(program, "u_time");
+
+        // FPS hisoblash uchun
+        let lastTime = 0;
+        let frames = 0;
+        const fpsElement = document.getElementById("fpsCounter");
+
+        function render(time) {
+            const t = time * 0.001;
+            gl.uniform2f(resolutionLocation, canvas.width, canvas.height);
+            gl.uniform1f(timeLocation, t);
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+            // FPS hisoblash
+            frames++;
+            if (time - lastTime >= 1000) {
+                fpsElement.innerText = "FPS: " + frames;
+                frames = 0;
+                lastTime = time;
+            }
+
+            requestAnimationFrame(render);
+        }
+        
+        requestAnimationFrame(render);
+    </script>
+</body>
+</html>

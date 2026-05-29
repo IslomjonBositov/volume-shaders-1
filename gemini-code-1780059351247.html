@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Fractal Raymarching | Interactive</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: 'Segoe UI', sans-serif;
+        }
+
+        body {
+            background-color: #000;
+            color: #fff;
+            overflow: hidden;
+            cursor: grab;
+        }
+
+        body:active {
+            cursor: grabbing;
+        }
+
+        #shaderCanvas {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: -1;
+        }
+
+        /* Glassmorphism UI */
+        .content {
+            position: absolute;
+            bottom: 40px;
+            left: 40px;
+            background: rgba(10, 10, 10, 0.5);
+            backdrop-filter: blur(15px);
+            -webkit-backdrop-filter: blur(15px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            padding: 30px;
+            border-radius: 20px;
+            max-width: 450px;
+            pointer-events: none; /* Sichqoncha harakatiga xalaqit bermasligi uchun */
+            user-select: none;
+        }
+
+        .content h1 {
+            font-size: 2.2rem;
+            margin-bottom: 10px;
+            background: linear-gradient(90deg, #00f2fe, #4facfe);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .content p {
+            color: #aaa;
+            line-height: 1.5;
+            font-size: 0.95rem;
+            margin-bottom: 20px;
+        }
+
+        .instruction {
+            font-size: 0.85rem;
+            color: #00ff88;
+            font-family: monospace;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+    </style>
+</head>
+<body>
+
+    <canvas id="shaderCanvas"></canvas>
+
+    <div class="content">
+        <h1>Interactive Mandelbulb</h1>
+        <p>Sichqonchani ekran bo'ylab harakatlantiring. Kamera fraktal atrofida aylanib, uning murakkab geometriyasini turli burchaklardan ko'rsatadi.</p>
+        <div class="instruction">↔ Sichqonchani suring</div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById("shaderCanvas");
+        const gl = canvas.getContext("webgl");
+
+        if (!gl) {
+            alert("WebGL qo'llab-quvvatlanmaydi!");
+        }
+
+        // Unumdorlikni oshirish uchun optimallashtirilgan piksel nisbati
+        const dpr = Math.min(window.devicePixelRatio, 1.5); 
+
+        function resize() {
+            canvas.width = window.innerWidth * dpr;
+            canvas.height = window.innerHeight * dpr;
+            gl.viewport(0, 0, canvas.width, canvas.height);
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // Sichqoncha koordinatalarini saqlash (Boshlang'ich pozitsiya markazda)
+        let mouseX = window.innerWidth / 2;
+        let mouseY = window.innerHeight / 2;
+        let targetMouseX = mouseX;
+        let targetMouseY = mouseY;
+
+        window.addEventListener('mousemove', (e) => {
+            targetMouseX = e.clientX;
+            targetMouseY = e.clientY;
+        });
+
+        const vsSource = `
+            attribute vec2 position;
+            void main() {
+                gl_Position = vec4(position, 0.0, 1.0);
+            }
+        `;
+
+        // RAYMARCHING FRAGMENT SHADER (Sichqoncha boshqaruvi bilan)
+        const fsSource = `
+            precision highp float;
+            uniform vec2 u_resolution;
+            uniform float u_time;
+            uniform vec2 u_mouse; // Sichqoncha koordinatasi
+
+            // 2D Aylanish matritsasi
+            mat2 rot2D(float angle) {
+                float s = sin(angle);
+                float c = cos(angle);
+                return mat2(c, -s, s, c);
+            }
+
+            // Mandelbulb SDF
+            float map(vec3 p) {
+                vec3 z = p;
+                float dr = 1.0;
+                float r = 0.0;
+                float power = 8.0; 
+                
+                for (int i = 0; i < 4; i++) {
+                    r = length(z);
+                    if (r > 2.0) break;
+                    
+                    float theta = acos(z.z / r);
+                    float phi = atan(z.y, z.x);
+                    dr = pow(r, power - 1.0) * power * dr + 1.0;
+                    
+                    float zr = pow(r, power);
+                    theta = theta * power;
+                    phi = phi * power;
+                    
+                    z = zr * vec3(sin(theta)*cos(phi), sin(phi)*sin(theta), cos(theta));
+                    z += p;
+                }
+                return 0.5 * log(r) * r / dr;
+            }
+
+            vec3 calcNormal(vec3 p) {
+                vec2 e = vec2(0.002, 0.0);
+                return normalize(vec3(
+                    map(p + e.xyy) - map(p - e.xyy),
+                    map(p + e.yxy) - map(p - e.yxy),
+                    map(p + e.yyx) - map(p - e.yyx)
+                ));
+            }
+
+            void main() {
+                vec2 uv = (gl_FragCoord.xy - 0.5 * u_resolution.xy) / u_resolution.y;
+                
+                // Boshlang'ich kamera nuri (Ray Direction) va pozitsiyasi (Ray Origin)
+                vec3 ro = vec3(0.0, 0.0, 2.3);
+                vec3 rd = normalize(vec3(uv, -1.0));
+
+                // Sichqoncha burchaklarini hisoblash (-pi dan pi gacha)
+                float angleX = (u_mouse.x / u_resolution.x) * 6.2831 - 3.1415;
+                float angleY = (u_mouse.y / u_resolution.y) * 3.1415 - 1.5707;
+
+                // Kamerani sichqoncha yordamida aylantirish
+                ro.yz *= rot2D(-angleY);
+                rd.yz *= rot2D(-angleY);
+                
+                ro.xz *= rot2D(-angleX);
+                rd.xz *= rot2D(-angleX);
+
+                // Raymarching
+                float d = 0.0;
+                float maxD = 5.0;
+                vec3 p;
+                float steps = 0.0;
+                
+                for (int i = 0; i < 64; i++) {
+                    p = ro + rd * d;
+                    float ds = map(p);
+                    if (ds < 0.001 || d > maxD) break;
+                    d += ds;
+                    steps += 1.0;
+                }
+
+                // Kosmik chuqurlik rangi
+                vec3 color = vec3(0.01, 0.01, 0.03);
+
+                if (d < maxD) {
+                    vec3 n = calcNormal(p);
+                    
+                    // Rang berish (Normal + Dinamik Iridescence)
+                    color = n * 0.5 + 0.5;
+                    color.r *= sin(steps * 0.08 + u_time * 0.5) * 0.4 + 0.8;
+                    color.g *= cos(steps * 0.05) * 0.3 + 0.7;
+                    color.b *= sin(steps * 0.1) * 0.4 + 0.8;
+                    
+                    // Soya (Ambient Occlusion)
+                    float ao = 1.0 - (steps / 64.0);
+                    color *= ao;
+                    
+                    // Oddiy yorug'lik effekti (Specular-like hint)
+                    float diff = max(dot(n, normalize(vec3(1.0, 1.0, 1.0))), 0.0);
+                    color += vec3(0.15) * diff;
+                }
+
+                gl_FragColor = vec4(color, 1.0);
+            }
+        `;
+
+        function compileShader(type, source) {
+            const shader = gl.createShader(type);
+            gl.shaderSource(shader, source);
+            gl.compileShader(shader);
+            if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+                console.error(gl.getShaderInfoLog(shader));
+                gl.deleteShader(shader);
+                return null;
+            }
+            return shader;
+        }
+
+        const program = gl.createProgram();
+        gl.attachShader(program, compileShader(gl.VERTEX_SHADER, vsSource));
+        gl.attachShader(program, compileShader(gl.FRAGMENT_SHADER, fsSource));
+        gl.linkProgram(program);
+        gl.useProgram(program);
+
+        const vertices = new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]);
+        const buffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+        gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+
+        const positionLocation = gl.getAttribLocation(program, "position");
+        gl.enableVertexAttribArray(positionLocation);
+        gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, 0, 0);
+
+        const resolutionLocation = gl.getUniformLocation(program, "u_resolution");
+        const timeLocation = gl.getUniformLocation(program, "u_time");
+        const mouseLocation = gl.getUniformLocation(program, "u_mouse");
+
+        function render(time) {
+            // Lerp (silliq harakat qilish) - sichqoncha keskin qotib qolmasligi uchun
+            mouseX += (targetMouseX - mouseX) * 0.08;
+            mouseY += (targetMouseY - mouseY) * 0.08;
+
+            gl.uniform2f(resolutionLocation, canvas.width, canvas.height);
+            gl.uniform1f(timeLocation, time * 0.001);
+            
+            // Shader ichiga uzatiladigan koordinatalar (DPR inobatga olingan holda)
+            gl.uniform2f(mouseLocation, mouseX * dpr, (window.innerHeight - mouseY) * dpr);
+
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+            requestAnimationFrame(render);
+        }
+        
+        requestAnimationFrame(render);
+    </script>
+</body>
+</html>
